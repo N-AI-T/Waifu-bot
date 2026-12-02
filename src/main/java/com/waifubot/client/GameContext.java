@@ -2,6 +2,7 @@ package com.waifubot.client;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import net.minecraft.client.Minecraft;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.player.Inventory;
@@ -22,10 +23,15 @@ final class GameContext {
     private static final int CHAT_LIMIT = 40;
     private static final int RECIPE_LIMIT = 6;
     private static final int ALTERNATIVE_LIMIT = 8;
-    private final ArrayDeque<String> chat = new ArrayDeque<>();
+    private final ArrayDeque<GameChatMessage> chat = new ArrayDeque<>();
+    private final ClientWorldContext world = new ClientWorldContext();
 
-    void recordChat(String text) {
-        chat.addLast(clean(text, 300));
+    void observe(Minecraft game) {
+        world.observe(game);
+    }
+
+    void recordChat(GameChatMessage message) {
+        chat.addLast(message);
         if (chat.size() > CHAT_LIMIT) {
             chat.removeFirst();
         }
@@ -33,13 +39,57 @@ final class GameContext {
 
     void clear() {
         chat.clear();
+        world.clear();
     }
 
-    JsonObject read(String tool, JsonObject arguments) {
+    static JsonArray tools(boolean publicReply, boolean automaticPublic) {
+        JsonArray tools = new JsonArray();
+        if (!automaticPublic) {
+            tools.add(tool("read_inventory", "Read the local player's inventory, armor, and offhand."));
+            tools.add(tool("list_mods", "List Forge mods installed on the local Minecraft client."));
+        }
+        tools.add(tool("read_game_chat", "Read recent visible Minecraft chat and the names of its authors."));
+        tools.add(tool("list_online_players", "Read the current Minecraft tab list supplied by the server. Use this to check who is online."));
+        if (!publicReply) {
+            tools.add(tool("read_surroundings", "Read the local player's position, dimension, biome, target under the crosshair, "
+                    + "loaded blocks, nearby fixtures, entities and named places. Use this to describe the immediate base."));
+            tools.add(tool("read_nearby_activity", "Read visible activity of the local player and nearby players, "
+                    + "including the last minute of observed movement and item or hand use."));
+            JsonObject places = tool("find_named_places", "Find buildings and locations marked by the player in the current world. "
+                    + "Pass a name to filter or leave the query empty for a list.");
+            places.add("parameters", JsonParser.parseString("""
+                    {"type":"object","properties":{"query":{"type":"string"}},"additionalProperties":false}
+                    """));
+            tools.add(places);
+        }
+        JsonObject recipe = tool("find_recipes", "Find synchronized mod or Minecraft recipes by item ID, recipe ID, or localized name.");
+        recipe.add("parameters", JsonParser.parseString("""
+                {"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}
+                """));
+        tools.add(recipe);
+        return tools;
+    }
+
+    private static JsonObject tool(String name, String description) {
+        JsonObject result = new JsonObject();
+        result.addProperty("name", name);
+        result.addProperty("description", description);
+        result.add("parameters", JsonParser.parseString("""
+                {"type":"object","properties":{},"additionalProperties":false}
+                """));
+        return result;
+    }
+
+    JsonObject read(String tool, JsonObject arguments, boolean publicReply, boolean automaticPublic) {
+        Minecraft game = Minecraft.getInstance();
         return switch (tool) {
-            case "read_inventory" -> inventory();
-            case "list_mods" -> mods();
-            case "read_game_chat" -> gameChat();
+            case "read_inventory" -> automaticPublic ? error("This player's inventory is private.") : inventory();
+            case "list_mods" -> automaticPublic ? error("The local mod list is private.") : mods();
+            case "read_game_chat" -> gameChat(publicReply);
+            case "list_online_players" -> ClientWorldContext.playerList(game);
+            case "read_surroundings" -> publicReply ? privateArea() : ClientWorldContext.surroundings(game);
+            case "read_nearby_activity" -> publicReply ? privateArea() : world.activity(game);
+            case "find_named_places" -> publicReply ? privateArea() : places(game, arguments);
             case "find_recipes" -> {
                 var query = arguments.get("query");
                 yield query != null && query.isJsonPrimitive() && query.getAsJsonPrimitive().isString()
@@ -47,6 +97,21 @@ final class GameContext {
             }
             default -> error("Unknown tool.");
         };
+    }
+
+    private static JsonObject privateArea() {
+        return error("Locations and nearby activity are only available in private conversations.");
+    }
+
+    private static JsonObject places(Minecraft game, JsonObject arguments) {
+        var value = arguments.get("query");
+        String query = value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()
+                ? clean(value.getAsString(), 120) : "";
+        try {
+            return NamedPlaces.lookup(game, query);
+        } catch (java.io.IOException e) {
+            return error("Could not read the local named places file.");
+        }
     }
 
     private JsonObject inventory() {
@@ -90,10 +155,19 @@ final class GameContext {
         return result;
     }
 
-    private JsonObject gameChat() {
+    private JsonObject gameChat(boolean publicOnly) {
         JsonObject result = new JsonObject();
         JsonArray messages = new JsonArray();
-        chat.forEach(messages::add);
+        for (GameChatMessage message : chat) {
+            if (publicOnly && (!message.publicChat() || message.sender() == null)) continue;
+            JsonObject row = new JsonObject();
+            if (message.name() != null) {
+                row.addProperty("speaker", message.name());
+                row.addProperty("sender_id", message.sender().toString());
+            }
+            row.addProperty("text", message.text());
+            messages.add(row);
+        }
         result.add("recent_messages_oldest_first", messages);
         return result;
     }

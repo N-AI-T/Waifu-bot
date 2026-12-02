@@ -16,14 +16,16 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Locale;
 
-record BotConfig(String apiUrl, String model, String botName, String systemPrompt) {
+record BotConfig(String apiUrl, String model, String botName, String systemPrompt, String triggerWords,
+                 boolean autoReply, boolean notifications, boolean narrate) {
     static final int URL_LIMIT = 512;
     static final int MODEL_LIMIT = 256;
     static final int NAME_LIMIT = 32;
     static final int PROMPT_LIMIT = 6000;
-    static final String DEFAULT_PROMPT = "You are a friendly Minecraft companion. Answer in the player's language.";
-    static final BotConfig DEFAULT = new BotConfig("https://api.openai.com/v1", "gpt-4.1-mini",
-            "WaifuBot", DEFAULT_PROMPT);
+    static final int TRIGGERS_LIMIT = 300;
+    private static final String OLD_PROMPT = "You are a friendly Minecraft companion. Answer in the player's language.";
+    static final BotConfig DEFAULT = new BotConfig("http://127.0.0.1:3210/v1", "gpt-4.1-mini",
+            "Найт", "", "NAIT, Найт", true, true, false);
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
     static BotConfig load() throws IOException {
@@ -32,9 +34,16 @@ record BotConfig(String apiUrl, String model, String botName, String systemPromp
             return DEFAULT;
         }
         JsonObject stored = JsonParser.parseString(Files.readString(path)).getAsJsonObject();
-        return new BotConfig(read(stored, "apiUrl", DEFAULT.apiUrl()), read(stored, "model", DEFAULT.model()),
-                read(stored, "botName", DEFAULT.botName()), read(stored, "systemPrompt", DEFAULT.systemPrompt()))
-                .validated();
+        String name = read(stored, "botName", DEFAULT.botName());
+        String prompt = read(stored, "systemPrompt", DEFAULT.systemPrompt());
+        if (!stored.has("serverUrl")) {
+            if (name.equals("WaifuBot")) name = DEFAULT.botName();
+            if (prompt.equals(OLD_PROMPT)) prompt = DEFAULT.systemPrompt();
+        }
+        return new BotConfig(read(stored, "serverUrl", DEFAULT.apiUrl()), read(stored, "model", DEFAULT.model()),
+                name, prompt, read(stored, "triggerWords", DEFAULT.triggerWords()),
+                flag(stored, "autoReply", DEFAULT.autoReply()), flag(stored, "notifications", DEFAULT.notifications()),
+                flag(stored, "narrate", DEFAULT.narrate())).validated();
     }
 
     BotConfig validated() {
@@ -53,7 +62,12 @@ record BotConfig(String apiUrl, String model, String botName, String systemPromp
         if (prompt.length() > PROMPT_LIMIT) {
             throw new BotException("settings.bad_prompt");
         }
-        return new BotConfig(uri.toASCIIString(), model.strip(), cleanName, prompt);
+        String triggers = triggerWords == null ? "" : triggerWords.strip();
+        if (triggers.length() > TRIGGERS_LIMIT || triggers.codePoints().anyMatch(Character::isISOControl)) {
+            throw new BotException("settings.bad_triggers");
+        }
+        return new BotConfig(uri.toASCIIString(), model.strip(), cleanName, prompt, triggers, autoReply,
+                notifications, narrate);
     }
 
     static URI baseUri(String value) {
@@ -95,10 +109,14 @@ record BotConfig(String apiUrl, String model, String botName, String systemPromp
         Path temp = Files.createTempFile(path.getParent(), "waifubot-", ".tmp");
         try {
             JsonObject stored = new JsonObject();
-            stored.addProperty("apiUrl", apiUrl);
+            stored.addProperty("serverUrl", apiUrl);
             stored.addProperty("model", model);
             stored.addProperty("botName", botName);
             stored.addProperty("systemPrompt", systemPrompt);
+            stored.addProperty("triggerWords", triggerWords);
+            stored.addProperty("autoReply", autoReply);
+            stored.addProperty("notifications", notifications);
+            stored.addProperty("narrate", narrate);
             Files.writeString(temp, GSON.toJson(stored));
             try {
                 Files.move(temp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
@@ -112,6 +130,10 @@ record BotConfig(String apiUrl, String model, String botName, String systemPromp
 
     private static String read(JsonObject stored, String property, String fallback) {
         return stored.has(property) ? stored.get(property).getAsString() : fallback;
+    }
+
+    private static boolean flag(JsonObject stored, String property, boolean fallback) {
+        return stored.has(property) ? stored.get(property).getAsBoolean() : fallback;
     }
 
     private static Path path() {

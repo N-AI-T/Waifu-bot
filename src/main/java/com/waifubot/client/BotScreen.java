@@ -66,7 +66,7 @@ final class BotScreen extends Screen {
     }
 
     private void updateButtons() {
-        boolean ready = !BotClient.busy() && !input.getValue().isBlank() && BotClient.configError() == null;
+        boolean ready = !input.getValue().isBlank() && BotClient.configError() == null;
         ask.active = ready;
         publish.active = ready;
     }
@@ -75,8 +75,7 @@ final class BotScreen extends Screen {
         if (!ask.active) {
             return;
         }
-        BotClient.ask(input.getValue().strip(), publicReply);
-        input.setValue("");
+        if (BotClient.ask(input.getValue().strip(), publicReply)) input.setValue("");
         setFocused(input);
         input.setFocus(true);
         transcript.refresh();
@@ -96,7 +95,9 @@ final class BotScreen extends Screen {
         renderBackground(pose);
         Component status = BotClient.configError();
         if (status == null) {
-            status = label(BotClient.busy() ? "chat.wait" : "chat.hint");
+            int waiting = BotClient.waiting();
+            status = waiting > 0 ? label("chat.queue", waiting)
+                    : label(BotClient.busy() ? "chat.wait" : "chat.hint");
         }
         font.draw(pose, font.plainSubstrByWidth(status.getString(), transcript.widthForText()),
                 (width - transcript.widthForText()) / 2f, height - 70, 0xCBCBD8);

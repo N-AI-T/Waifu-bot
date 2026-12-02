@@ -25,6 +25,7 @@ final class BotSettingsScreen extends Screen {
     private Button modelsButton;
     private Button clearKey;
     private String prompt;
+    private Behavior behavior;
     private String keyDraft = "";
     private String selectedModel;
     private boolean removeKey;
@@ -34,10 +35,14 @@ final class BotSettingsScreen extends Screen {
     private int left;
     private int fieldWidth;
 
+    record Behavior(String triggers, boolean autoReply, boolean notifications, boolean narrate) {}
+
     BotSettingsScreen(BotScreen chatScreen) {
         super(label("settings.tab"));
         this.chatScreen = chatScreen;
-        prompt = BotClient.config().systemPrompt();
+        BotConfig config = BotClient.config();
+        prompt = config.systemPrompt();
+        behavior = new Behavior(config.triggerWords(), config.autoReply(), config.notifications(), config.narrate());
     }
 
     @Override
@@ -87,8 +92,11 @@ final class BotSettingsScreen extends Screen {
                     updateKeyControls();
                 }));
         updateKeyControls();
-        addRenderableWidget(new Button(left, 174, fieldWidth, 20, label("settings.edit_prompt"),
+        int halfWidth = (fieldWidth - 6) / 2;
+        addRenderableWidget(new Button(left, 174, halfWidth, 20, label("settings.edit_prompt"),
                 button -> minecraft.setScreen(new PromptScreen(this, prompt))));
+        addRenderableWidget(new Button(left + halfWidth + 6, 174, halfWidth, 20, label("settings.behavior"),
+                button -> minecraft.setScreen(new BotBehaviorScreen(this, behavior))));
         addRenderableWidget(new Button(left, height - 26, (fieldWidth - 6) / 2, 20,
                 label("settings.save"), button -> save()));
         addRenderableWidget(new Button(left + (fieldWidth - 6) / 2 + 6, height - 26, fieldWidth / 2 - 3, 20,
@@ -115,7 +123,8 @@ final class BotSettingsScreen extends Screen {
 
     private void save() {
         try {
-            BotConfig config = new BotConfig(url.getValue(), model.getValue(), name.getValue(), prompt).validated();
+            BotConfig config = new BotConfig(url.getValue(), model.getValue(), name.getValue(), prompt,
+                    behavior.triggers(), behavior.autoReply(), behavior.notifications(), behavior.narrate()).validated();
             BotClient.saveSettings(config, Credentials.validate(key.getValue()), removeKey);
             onClose();
         } catch (BotException e) {
@@ -134,7 +143,7 @@ final class BotSettingsScreen extends Screen {
             modelsButton.active = false;
             status = label("settings.loading_models");
             statusColor = 0xCCCCDD;
-            new OpenAiClient(endpoint, apiKey).models().whenComplete((models, error) ->
+            new NaitClient(endpoint, apiKey).models().whenComplete((models, error) ->
                     minecraft.execute(() -> showModels(endpoint, models, error)));
         } catch (BotException e) {
             setError(BotException.describe(e));
@@ -169,6 +178,11 @@ final class BotSettingsScreen extends Screen {
 
     void editPrompt(String value) {
         prompt = value;
+        minecraft.setScreen(this);
+    }
+
+    void editBehavior(Behavior value) {
+        behavior = value;
         minecraft.setScreen(this);
     }
 
